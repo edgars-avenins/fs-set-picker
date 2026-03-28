@@ -12,8 +12,9 @@ from PIL import Image, ImageDraw
 
 EXPECTED_SETS = 3
 ROWS_PER_SET = 2
-TILES_PER_ROW = 5
-TILES_PER_SET = 10
+TOP_ROW_TILES = 6
+BOTTOM_ROW_TILES = 4
+TILES_PER_SET = TOP_ROW_TILES + BOTTOM_ROW_TILES
 
 
 @dataclass
@@ -251,26 +252,33 @@ def median_box_size(boxes: List[CropBox]) -> tuple[int, int]:
     return int(np.median(widths)), int(np.median(heights))
 
 
-def normalize_row_to_five_boxes(
+def normalize_row_to_fixed_boxes(
     row: List[CropBox],
+    target_count: int,
     expected_width: int,
     expected_height: int,
     image_width: int,
     image_height: int,
 ) -> Optional[List[CropBox]]:
     """
-    Turn a noisy row of 3-6 detected boxes into a normalized row of exactly 5 boxes.
+    Normalize a detected row to an exact number of boxes.
+
+    Important:
+    - top row should normalize to 6
+    - bottom row should normalize to 4
+
     Strategy:
-    - if exactly 5: use them
-    - otherwise estimate 5 column centers from row span and assign nearest candidates
-    - if assignment leaves gaps, synthesize boxes at expected positions
+    - if already exact, keep it
+    - otherwise estimate target centers from the existing row span
+    - assign nearest detected boxes
+    - synthesize only genuinely missing positions
     """
-    if len(row) < 3:
+    if len(row) < max(2, target_count - 2):
         return None
 
     row = sorted(row, key=lambda b: b.center_x)
 
-    if len(row) == 5:
+    if len(row) == target_count:
         return [clamp_box(b, image_width, image_height) for b in row]
 
     min_x = min(b.center_x for b in row)
@@ -279,8 +287,8 @@ def normalize_row_to_five_boxes(
     if max_x <= min_x:
         return None
 
-    target_centers = np.linspace(min_x, max_x, TILES_PER_ROW)
-    assigned: List[Optional[CropBox]] = [None] * TILES_PER_ROW
+    target_centers = np.linspace(min_x, max_x, target_count)
+    assigned: List[Optional[CropBox]] = [None] * target_count
 
     for box in row:
         distances = [abs(box.center_x - tc) for tc in target_centers]
@@ -290,7 +298,6 @@ def normalize_row_to_five_boxes(
         if current is None:
             assigned[idx] = box
         else:
-            # keep box closer to target center
             if abs(box.center_x - target_centers[idx]) < abs(current.center_x - target_centers[idx]):
                 assigned[idx] = box
 
@@ -397,8 +404,15 @@ def build_tiles_from_sets(
     image_height: int,
 ) -> List[CropBox]:
     """
-    Convert row pairs into a flat ordered list of 30 tile boxes.
-    Each row is normalized to exactly 5 boxes.
+    Convert row pairs into a flat ordered list of tile boxes.
+
+    Actual Hunt Royale set layout:
+    - top row = 6 tiles
+    - bottom row = 4 tiles
+
+    Final ordering per set:
+    - top row left->right = tiles 1..6
+    - bottom row left->right = tiles 7..10
     """
     all_detected_boxes = [b for set_rows in sets for row in set_rows for b in row]
     if not all_detected_boxes:
@@ -410,15 +424,17 @@ def build_tiles_from_sets(
     for set_rows in sets:
         top_row, bottom_row = set_rows
 
-        top_norm = normalize_row_to_five_boxes(
+        top_norm = normalize_row_to_fixed_boxes(
             top_row,
+            target_count=TOP_ROW_TILES,
             expected_width=expected_width,
             expected_height=expected_height,
             image_width=image_width,
             image_height=image_height,
         )
-        bottom_norm = normalize_row_to_five_boxes(
+        bottom_norm = normalize_row_to_fixed_boxes(
             bottom_row,
+            target_count=BOTTOM_ROW_TILES,
             expected_width=expected_width,
             expected_height=expected_height,
             image_width=image_width,
